@@ -1,243 +1,162 @@
-# Placement Portal Application
+# Placement Portal
 
-A web-based Placement Portal developed to simplify the campus recruitment process for students, companies, and placement administrators. The application provides separate dashboards for each user role and supports managing placement drives, applications, and student records from a single platform.
+A full-stack web application that digitizes campus placement operations — placement drives, student applications, and company recruitment — for three distinct user roles: administrators, students, and companies.
 
-This project was developed using Flask for the backend, Vue.js for the frontend, SQLite for the database, Redis for caching, and Celery for background tasks.
+## Problem Statement
 
----
+Campus recruitment processes run on scattered spreadsheets, emails, and manual coordination between placement cells, recruiters, and students. This creates version-control issues for eligibility criteria, no central record of who applied where, and no automated way to notify students or generate reporting for the placement office.
 
-## Features
+## Proposed Solution
+
+Placement Portal centralizes the recruitment workflow in a single application. Companies register and get approved by an administrator, create placement drives with eligibility criteria, and review applicants. Students browse eligible drives, apply, and track their application status. Administrators oversee the whole pipeline: approving/rejecting companies and drives, managing student records, and monitoring platform-wide statistics. Background jobs handle CSV exports, reminder emails, and periodic reporting so these don't block the request/response cycle.
+
+## Key Features
 
 ### Administrator
-- Secure login
-- Dashboard with placement statistics
-- Manage students
-- Manage companies
-- Create, edit, and delete placement drives
-- View applications
-- Cache dashboard statistics using Redis
+- Secure, session-based login
+- Dashboard with placement statistics (Redis-cached)
+- Approve, reject, or blacklist companies
+- Approve, reject, or close placement drives
+- View and manage student records, including deactivation
+- Search across students/companies/drives
+- View all applications platform-wide
 
 ### Student
-- Register and login
-- Update profile
-- Browse available placement drives
-- Apply for placement drives
-- Track application status
-- Export application history as a CSV file
+- Registration and login
+- Profile management, including resume upload
+- Browse placement drives filtered by eligibility (branch, CGPA, graduation year)
+- Apply to drives and track application status
+- Export application history as a CSV (generated asynchronously via Celery)
 
 ### Company
-- Login
-- View eligible students
-- Manage placement drives
-- View applications received
-- Update application status
+- Registration (subject to admin approval) and login
+- Create, close, and manage placement drives with eligibility criteria
+- View applicants for a given drive
+- Update application status for candidates
 
----
+## Technology Stack
 
-## Technologies Used
+**Backend**
+- Flask, with Flask-Session for server-side session storage
+- Flask-CORS for cross-origin requests
+- SQLite accessed via raw SQL (`sqlite3`), with `Werkzeug` for password hashing
+- Redis — used both as the Celery broker/result backend and for caching dashboard statistics
+- Celery (with Celery Beat) for asynchronous and scheduled background tasks
 
-### Backend
-- Flask
-- Flask Session
-- SQLite
-- Redis
-- Celery
+**Frontend**
+- Vue 3 and Vue Router, loaded via CDN script tags (no build step/bundler)
+- Bootstrap 5 for layout and styling, plus a custom stylesheet
+- Plain JavaScript modules served directly by Flask's static folder
 
-### Frontend
-- Vue.js
-- Vue Router
-- Bootstrap 5
-- JavaScript
-- HTML
-- CSS
+Dependencies pinned in `requirements.txt`: `Flask==3.0.3`, `Flask-Session==0.8.0`, `Flask-Cors==4.0.1`, `redis==5.0.8`, `celery==5.4.0`, `Werkzeug==3.0.3`.
 
-### Background Tasks
-- Celery
-- Redis
-- SMTP Email
+## System Architecture
 
----
+The backend is a single Flask app (`backend/app.py`) that registers five blueprints by role/concern (`auth`, `user`, `admin`, `company`, `student`), serves the SPA shell (`frontend/templates/index.html`), and exposes an `/uploads/<filename>` route for resume files. Flask falls back from Redis-backed sessions to filesystem sessions automatically if Redis isn't reachable on startup. The frontend is a Vue 3 single-page app with client-side routing (`frontend/js/router.js`) and a central reactive session store (`frontend/js/store/sessionStore.js`) that talks to the backend through `frontend/js/services/api.js`.
+
+Celery workers (configured in `backend/celery_config.py`) run three tasks — daily reminder emails, CSV export, and monthly report generation — using Redis as both broker and result backend, with Celery Beat scheduling the daily and monthly jobs.
+
+## Database
+
+SQLite, with tables created and migrated on startup in `backend/database_config.py`:
+- `user` — credentials, role, active status
+- `student` — profile data (name, branch, CGPA, graduation year, resume path, email), linked to `user`
+- `company` — company profile, approval status, blacklist flag, linked to `user`
+- `placement_drive` — job postings with eligibility criteria (branch, CGPA, graduation year) and deadline/status, linked to `company`
+- `application` — a student's application to a drive, with status and interview details, with a uniqueness constraint on `(student_id, drive_id)`
+
+An administrator account (`Administrator`) is auto-created on first run.
+
+## Authentication
+
+Authentication is session-based (Flask server-side sessions, not JWT). Passwords are hashed with Werkzeug's `generate_password_hash`/`check_password_hash`. Each blueprint checks `session["user_role"]` to restrict routes to the appropriate role (e.g. `check_admin`, `check_student`, `check_company` helpers in the respective route files).
 
 ## Project Structure
 
 ```
-ppa/
+placement-portal/
 ├── backend/
-│   ├── routes/              # Flask API blueprints (auth, user, student, company, admin)
-│   ├── tasks/               # Celery async and periodic tasks (Reminders, Reports, CSVs)
-│   ├── app.py               # Main Flask application entry point
-│   ├── celery_config.py     # Celery and Beat configuration
-│   ├── database_config.py   # DB schemas & database initialization script
-│   └── redis_cache.py       # Caching functions and helpers
+│   ├── routes/              # Flask blueprints: auth, user, admin, company, student
+│   ├── tasks/                # Celery tasks: daily reminders, CSV export, monthly report
+│   ├── app.py                 # Flask app entry point, session/CORS setup, blueprint registration
+│   ├── celery_config.py       # Celery app + Celery Beat schedule
+│   ├── database_config.py     # SQLite schema creation/migration and admin bootstrap
+│   └── redis_cache.py         # Redis cache get/set/delete helpers
 ├── frontend/
-│   ├── css/
-│   │   └── styles.css       # Unified custom dark glassmorphic stylesheet
+│   ├── css/styles.css         # Custom stylesheet
 │   ├── js/
-│   │   ├── layout/          # Vue layout components (AppLayout.js)
-│   │   ├── services/        # API request utility scripts (api.js)
-│   │   ├── store/           # Central reactive state storage (sessionStore.js)
-│   │   ├── pages/           # Dedicated JS modules representing Vue views/pages
-│   │   ├── router.js        # Vue Router page navigation mappings
-│   │   └── app.js           # Root Vue component initialization & mounting
-│   └── templates/
-│       └── index.html       # HTML Entry point serving CDNs and templates
-├── requirements.txt         # Project python dependencies
-└── README.md                # Project documentation
+│   │   ├── layout/            # AppLayout.js
+│   │   ├── services/          # api.js — fetch wrapper for backend calls
+│   │   ├── store/             # sessionStore.js — reactive session/role state
+│   │   ├── pages/              # One module per Vue view/page, by role
+│   │   ├── router.js            # Vue Router route definitions
+│   │   └── app.js                # Vue app bootstrap/mount
+│   └── templates/index.html      # HTML shell loading Vue/Bootstrap via CDN
+└── requirements.txt
 ```
-
----
-
-## User Roles
-
-The application supports three user roles.
-
-### Administrator
-
-- Manage students
-- Manage companies
-- Manage placement drives
-- View placement statistics
-- Monitor applications
-
-### Student
-
-- Complete profile
-- Apply for placement drives
-- Track application status
-- Export application history
-
-### Company
-
-- Create placement drives
-- View applicants
-- Update application status
-
----
-
-## Background Tasks
-
-Celery is used to execute tasks asynchronously.
-
-Implemented tasks include:
-
-- Exporting application data
-- Sending reminder emails
-- Generating monthly reports
-
-Redis is used as the Celery broker and also for caching frequently accessed dashboard data.
-
----
-
-## Database
-
-The application uses SQLite.
-
-Main tables include:
-
-- Users
-- Students
-- Companies
-- Placement Drives
-- Applications
-
-The relationships between these tables are managed using raw SQL queries and SQLite foreign key constraints.
-
----
 
 ## Installation
 
-### Extract and navigate to the folder
-
 ```bash
-cd ppa
-```
+git clone https://github.com/nishi-kasat/placement-portal
+cd placement-portal
 
-### Create a virtual environment
-
-```bash
 python -m venv venv
-```
+source venv/bin/activate        # Windows: venv\Scripts\activate
 
-Activate the environment.
-
-Windows
-
-```bash
-venv\Scripts\activate
-```
-
-Linux/macOS
-
-```bash
-source venv/bin/activate
-```
-
-### Install dependencies
-
-```bash
 pip install -r requirements.txt
 ```
 
-### Start Redis
+Redis is required for caching, sessions, and Celery; without it the app falls back to filesystem sessions and Celery tasks will not run.
 
 ```bash
 redis-server
 ```
 
-### Start Celery
+Start a Celery worker (from the repo root, with `backend` on `PYTHONPATH`):
 
-**Windows PowerShell**:
+```bash
+PYTHONPATH=backend celery -A backend.celery_config.celery_app worker --loglevel=info
+```
+
+On Windows PowerShell:
+
 ```powershell
 $env:PYTHONPATH="backend"
 celery -A backend.celery_config.celery_app worker --loglevel=info -P solo
 ```
 
-**Linux/macOS**:
-```bash
-PYTHONPATH=backend celery -A backend.celery_config.celery_app worker --loglevel=info
-```
+## Usage
 
-### Run the application
+Run the Flask app from the repo root:
 
 ```bash
 python backend/app.py
 ```
 
-Open the application in your browser:
+Then open `http://localhost:5000` in a browser. A default administrator account (`Administrator` / `Nishi_PPA`) is created automatically on first run — this is hardcoded in `backend/database_config.py` and should be changed before any real deployment. Students and companies can self-register from the landing page; company accounts require administrator approval before they can create drives.
 
-```
-http://localhost:5000
-```
+## Limitations
 
----
+- The default administrator username and password are hardcoded in source (`backend/database_config.py`), not configurable via environment variables.
+- `app.secret_key` in `backend/app.py` is a hardcoded string rather than an environment-provided secret.
+- SQLite is used without a migration framework; schema changes are applied via `ALTER TABLE` attempts wrapped in try/except at startup.
+- No automated test suite is present in the repository.
+- The frontend has no build step — Vue, Vue Router, and Bootstrap are loaded from public CDNs at runtime, which requires internet access and pins no local fallback.
+- No deployment configuration (Dockerfile, CI/CD, hosting config) is present in the repository, so this has not been verified as deployed anywhere.
 
-## Future Improvements
+## Future Scope
 
-Some features that can be added in the future include:
-
-- Automated resume parsing and ATS matching
-- In-app notification feed (bell icon alerts)
-- Interactive graphical charts (e.g. using ChartJS) for placement statistics
-- Pagination for large datasets in admin tables
-
----
+- Automated resume parsing and ATS-style matching
+- In-app notification feed for application status changes
+- Interactive charts (e.g. Chart.js) for placement statistics on the admin dashboard
+- Pagination for large admin tables (students, companies, applications)
+- Environment-based configuration for secrets and the default admin account
+- Automated tests and CI
 
 ## Learning Outcomes
 
-While developing this project, I worked with:
-
-- Flask API development
-- Vue.js frontend development
-- SQLite & raw SQL database management
-- Database relationships
-- Redis caching
-- Celery background tasks
-- Session-based authentication
-- REST API design
-- CRUD operations
-- Asynchronous task processing
-
----
+Built while working with: Flask API design and blueprints, Vue 3 frontend development without a bundler, raw SQL schema design and relationships in SQLite, Redis caching, Celery background/scheduled tasks, session-based authentication, and REST API design.
 
 ## Author
 
